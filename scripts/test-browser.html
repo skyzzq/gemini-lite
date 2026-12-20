@@ -1,0 +1,257 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>immersive-panel, deep-research-immersive-panel {display:block}</style>
+<body>
+<pre id="result">INCOMPLETE</pre>
+<script>
+const result = document.querySelector('#result');
+const failures = [];
+const check = (name, ok) => { if (!ok) failures.push(name); checks++; };
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let checks = 0;
+const intervals = new Set(), startInterval = window.setInterval, stopInterval = window.clearInterval;
+window.setInterval = (...args) => {const id = startInterval(...args); intervals.add(id);return id};
+window.clearInterval = id => { intervals.delete(id);stopInterval(id) };
+window.onerror = (err, file, line) => failures.push(err + ' @' + line);
+window.onunhandledrejection = e => failures.push(String(e.reason));
+const listeners = [];
+// Only extension storage and tab messaging need stand-ins on a file:// fixture.
+let tabListener;
+const state = {cfg:{fontV:2, fontPx:18, timing:false, float:false, fold:false}};
+window.chrome.storage = {
+  local: {
+    get(defaults, cb) { queueMicrotask(()=>cb({...defaults,...state})); },
+    set(update) {
+      const changes = {};
+      for (const [k,v] of Object.entries(update)) {
+        if(JSON.stringify(state[k]) !== JSON.stringify(v)) changes[k]={newValue:v};
+      }
+      Object.assign(state,update);
+      if(Object.keys(changes).length) listeners.forEach(fn=>fn(changes,'local'));
+    }
+  },
+  onChanged:{addListener(fn){listeners.push(fn)}}
+};
+window.chrome.runtime = {onMessage:{addListener(fn){tabListener=fn}}};
+window.initPopup = w => {
+  w.chrome.storage = window.chrome.storage;
+  w.chrome.tabs = {
+    async query({active,currentWindow}) { return active && currentWindow ? [{id:10}] : []; },
+    async sendMessage(id,msg) {
+      if (id !== 10) throw Error('wrong tab');
+      tabListener(msg,{},()=>{});
+    }
+  };
+};
+const cmd = name => document.querySelector('iframe').contentDocument.getElementById(name).click();
+const newPanel = () => {
+  const p = document.createElement('immersive-panel');
+  p.innerHTML = '<div class="markdown-main-panel"><h1>Title</h1><p>A<br>B</p><p>Formula <span class="katex"><span class="katex-html">x+y</span></span></p><ul><li>Parent<ul><li>Child</li></ul></li></ul><p><strong>One</strong> <em>two</em></p>';
+  return p;
+};
+const first = newPanel();
+document.body.append(first);
+const visible = el => getComputedStyle(el).display !== 'none';
+const rounds = document.createElement('main');
+rounds.innerHTML = '<div class="conversation-container"><model-response>Example</model-response></div>'.repeat(10);
+document.body.append(rounds);
+</script>
+<script src="../bridge.js"></script>
+<script src="../export.js"></script>
+<script src="../lite.js"></script>
+<script>
+(async () => {
+  const popup = document.createElement('iframe');
+  const loaded = new Promise(resolve=>popup.onload=resolve);
+  popup.src='/popup.html';
+  document.body.append(popup);
+  await loaded;
+  await sleep(100);
+  check('popup reads settings',popup.contentDocument.getElementById('font').value==='18');
+  check('initial settings', __gmlite.cfg().fontPx===18 && !__gmlite.cfg().timing);
+  check('first waits', !visible(first));
+  cmd('show'); await sleep(100);
+  check('popup show', visible(first));
+  __gmlite.panel(true);
+  cmd('hide'); await sleep(100);
+  check('popup hide', !visible(first));
+  __gmlite.panel(true);
+  const md = __gmExport.markdown();
+  check('one title',md.split('# Title').length===2);
+  check('line break',md.includes('A  \nB'));
+  check('inline spacing', md.includes('**One** *two*'));
+  check('nested list',md.includes('- Parent\n  - Child') && md.split('Child').length===2);
+  check('HTML fallback formula',__gmExport.html().includes('x+y'));
+  const second = newPanel();
+  first.replaceWith(second);
+  check('second waits immediately', !visible(second));
+  await sleep(1800);
+  check('small report released', visible(second) && second.querySelector('[data-gmlbar]'));
+  const body = second.querySelector('.markdown-main-panel');
+  const more = document.createElement('p');more.textContent='More';body.append(more);
+  await sleep(10);
+  check('incremental CSS',getComputedStyle(more).contentVisibility==='auto');
+  const replacement = body.cloneNode(true);
+  body.replaceWith(replacement); await sleep(20);
+  check('reused panel waits',!visible(second));
+  await sleep(1900);
+  check('reused released',visible(second));
+  __gmlite.fold(true,8); await sleep(1100);
+  check('fold enabled',document.querySelectorAll('.gml-folded').length===2);
+  __gmlite.fold(false);
+  check('unfold restores',!document.querySelector('.gml-folded'));
+  __gmlite.timing(true);
+  const pending = document.createElement('pending-request');
+  pending.innerHTML='<model-response>Private example</model-response>';rounds.append(pending);
+  await sleep(550);
+  check('live badge', pending.querySelector('.gml-time-live'));
+  const final = document.createElement('div');final.className='conversation-container';
+  final.innerHTML='<model-response data-message-id="r1">Private example</model-response>';
+  pending.replaceWith(final); await sleep(700);
+  check('final badge',final.querySelector('.gml-time-bar') && !final.querySelector('.gml-time-live'));
+  check('no stored text',!JSON.stringify(localStorage).includes('Private example'));
+  check('idle timers',intervals.size===0);
+  check('stable message ID saved',Object.values(localStorage).some(v => v.includes('r1')));
+  const fresh = final.cloneNode(true);
+  fresh.querySelector('.gml-time-bar')?.remove();
+  final.replaceWith(fresh);await sleep(250);
+  check('restore by ID',fresh.querySelector('.gml-time-bar'));
+  localStorage.setItem('gml_times_legacy','old');
+  cmd('clearTimes');await sleep(50);
+  check('clear times',!document.querySelector('[data-gml-time]') && !localStorage.getItem('gml_times_legacy'));
+  const font=popup.contentDocument.getElementById('font');
+  font.value='16';font.dispatchEvent(new Event('change'));
+  popup.contentDocument.getElementById('float').click();
+  await sleep(50);
+  check('settings update',second.classList.contains('gml-float') && second.querySelector('select').value==='16');
+  const section=document.createElement('section');
+  section.innerHTML = '<p><span class="katex"><span class="katex-mathml"><math><semantics><mi>x</mi><annotation encoding="application/x-tex">x</annotation></semantics></math></span><span class="katex-html">x</span></span></p>' +
+    '<p>Sample</p>'.repeat(170) + '<p>last-row</p>';
+  replacement.append(section);
+  __gmlite.panel(true);
+  let saved,blob;
+  const createUrl = URL.createObjectURL;
+  URL.createObjectURL = b => {blob=b;return createUrl(b);};
+  function readBlob(b) {
+    return new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(new Uint8Array(reader.result));
+      reader.onerror=()=>reject(reader.error);
+      reader.readAsArrayBuffer(b);
+    });
+  }
+  document.addEventListener('click',e=>{
+    if(e.target.matches('a[download]')) {e.preventDefault();saved=e.target;}
+  },true);
+  for(const [method,ext] of [['saveDocx','docx'],['saveMarkdown','md'],['saveHtml','html']]){
+    saved=null;
+    const job = __gmExport[method]();
+    check('async '+ext,job instanceof Promise);
+    await job;
+    check('download '+ext, saved?.download==='Title.'+ext);
+    const bytes=await readBlob(blob);
+    const contents=new TextDecoder().decode(bytes);
+    check('all batches '+ext,contents.includes('last-row') && contents.split('Sample').length===171);
+    if(ext==='md') check('markdown matches',contents===__gmExport.markdown() && contents.includes('$x$'));
+    if(ext==='html') check('HTML MathML',contents.includes('<math') && contents.includes('x+y') && !contents.includes('data-gmlbar'));
+    if(ext==='docx'){
+      const view=new DataView(bytes.buffer);
+      let start=0, entries=0;
+      while(view.getUint32(start,true)===0x04034b50){
+        const length=view.getUint32(start+18,true);
+        const nameLen=view.getUint16(start+26,true);
+        const name=new TextDecoder().decode(bytes.slice(start+30,start+30+nameLen));
+        start+=30+nameLen+view.getUint16(start+28,true);
+        const xml=new TextDecoder().decode(bytes.slice(start,start+length));
+        let crc=0xffffffff;
+        for (let i=start;i<start+length;i++){
+          crc ^= bytes[i];
+          for(let bit=0;bit<8;bit++) crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+        }
+        check('ZIP checksum '+name,view.getUint32(start-nameLen-16,true)===((~crc)>>>0));
+        const parsed=new DOMParser().parseFromString(xml,'application/xml');
+        check('well formed '+name,!parsed.querySelector('parsererror'));
+        if(name==='word/document.xml') check('Word contents',parsed.documentElement.textContent.includes('last-row') &&
+          parsed.documentElement.textContent.split('Title').length===2 && parsed.getElementsByTagName('w:br').length===1);
+        entries++;start+=length;
+      }
+      check('Word package',entries===3 && view.getUint32(start,true)===0x02014b50);
+    }
+  }
+  const large = document.createElement('div');large.className='markdown-main-panel';
+  large.innerHTML='<p>test <em>a</em><b>b</b></p>'.repeat(10500);
+  replacement.replaceWith(large); await sleep(3500);
+  check('big waits',!visible(second) && document.querySelector('[data-gml-waiting]'));
+  await sleep(3200);
+  check('big releases',visible(second));
+  __gmlite.panel(true);
+  const controller = new AbortController();
+  saved=null;
+  const work = __gmExport.saveDocx({signal:controller.signal});
+  controller.abort();
+  let cancelled=false;
+  try {await work} catch(e) {cancelled=e.name==='AbortError'}
+  check('cancel before download',cancelled && !saved);
+  const stopPacking=new AbortController();
+  let cancelledPack=false;
+  try {
+    await __gmExport.saveDocx({signal:stopPacking.signal,progress:n=>{
+      if(n>96 && n<100) stopPacking.abort();
+    }});
+  } catch(e){cancelledPack=e.name==='AbortError';}
+  check('cancel during Word packaging',cancelledPack && !saved);
+  const progress=[];
+  await __gmExport.saveMarkdown({progress:p=>progress.push(p)});
+  check('large report yields',progress.some(p=>p>0 && p<96));
+  check('large report complete',new TextDecoder().decode(await readBlob(blob)).split('test ').length===10501);
+  saved=null;
+  const stale = __gmExport.saveHtml();
+  const third = document.createElement('div');
+  third.className='markdown-main-panel';
+  third.innerHTML='<p>third</p>';
+  large.replaceWith(third);
+  let staleAborted=false;
+  try {await stale;} catch(e) {staleAborted=e.name==='AbortError';}
+  check('changed report cancels',staleAborted && !saved);
+  await sleep(1400);
+  third.replaceChildren(Object.assign(document.createElement('p'),{textContent:'new report'}));
+  await sleep(50);
+  check('same body replacement waits',!visible(second));
+  await sleep(1200);
+  check('same body release',visible(second));
+  const nested = newPanel();
+  const inner=document.createElement('deep-research-immersive-panel');
+  inner.append(nested.firstElementChild);
+  nested.append(inner);
+  document.body.append(nested);
+  await sleep(1150);
+  check('nested panel visible once',visible(inner) && visible(nested) && nested.querySelectorAll('[data-gmlbar]').length===1);
+  nested.remove();
+  const quick = document.createElement('pending-request');
+  quick.innerHTML='<model-response>short answer</model-response>';
+  __gmlite.timing(true);rounds.append(quick);
+  await sleep(35);
+  const quickDone=document.createElement('div');
+  quickDone.className='conversation-container';
+  quickDone.innerHTML='<model-response data-message-id="r2">short answer</model-response>';
+  quick.replaceWith(quickDone);
+  await sleep(800);
+  check('fast answer recorded',quickDone.querySelector('.gml-time-bar'));
+  const held=newPanel();
+  document.body.append(held);
+  const growing=held.querySelector('p').firstChild;
+  const timer=setInterval(()=>{growing.data+='.'},500);
+  await sleep(2000);
+  check('stream keeps waiting',!visible(held));
+  await sleep(43500);
+  check('45s fallback',visible(held));
+  clearInterval(timer);
+  held.remove();
+  second.remove();
+  await sleep(100);
+  check('no orphaned controls',!document.querySelector('[data-gmlbar]'));
+})().catch(e=>failures.push(String(e.stack))).finally(()=>{
+  result.textContent=(failures.length?'FAIL ':'PASS ')+checks+' checks '+JSON.stringify(failures);
+  navigator.sendBeacon('/report',result.textContent);
+});
+</script>

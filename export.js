@@ -51,7 +51,7 @@
     if (skipNode(node)) return out;
 
     const tag = node.tagName;
-    if (tag === 'BR') { out.push({ t: 'text', v: '\n' }); return out; }
+    if (tag === 'BR') { out.push({ t: 'br', v: '\n' }); return out; }
 
     if (node.classList && node.classList.contains('katex')) {
       const tex = texOf(node);
@@ -66,6 +66,10 @@
     }
     if (tag === 'CODE' && !(node.parentElement && node.parentElement.tagName === 'PRE')) {
       out.push({ t: 'code', v: node.textContent });
+      return out;
+    }
+    if ((tag === 'STRONG' || tag === 'B' || tag === 'EM' || tag === 'I') && node.querySelector('.katex')) {
+      for (const c of node.childNodes) inlineOf(c, out);
       return out;
     }
     if (tag === 'STRONG' || tag === 'B') { out.push({ t: 'bold', v: node.textContent }); return out; }
@@ -90,47 +94,51 @@
     }).join('').replace(/\s+/g, ' ').trim();
   }
 
-  function blocksOf(root) {
-    const blocks = [];
+  function listItems(list, items, indent = '') {
+    let index = Number(list.getAttribute('start')) || 1;
+    for (const li of list.children) {
+      if (li.tagName !== 'LI' || skipNode(li)) continue;
+      const inlines = [], nested = [];
+      for (const node of li.childNodes) {
+        if (node.nodeName === 'UL' || node.nodeName === 'OL') nested.push(node);
+        else inlineOf(node,inlines);
+      }
+      const marker = list.tagName === 'OL' ? (index++) + '. ' : '- ';
+      if (textOf(inlines)) items.push({indent,marker,inlines});
+      for (const child of nested) listItems(child,items,indent + ' '.repeat(marker.length));
+    }
+  }
 
-    function pushText(tag, el) {
-      const inl = inlineOf(el).filter(function (i) { return !(i.t === 'text' && !i.v.trim()); });
+  function* blocksOf(root) {
+    function* pushText(tag, el) {
+      const inl = inlineOf(el);
       if (!inl.length) return;
-      blocks.push({ type: 'text', kind: tag, inlines: inl });
+      yield { type: 'text', kind: tag, inlines: inl };
     }
 
-    function walk(el) {
+    function* walk(el) {
       for (const child of el.children) {
         if (skipNode(child)) continue;
         const tag = child.tagName;
 
-        if (/^H[1-6]$/.test(tag)) { pushText('h' + tag[1], child); continue; }
-        if (tag === 'P') { pushText('p', child); continue; }
-        if (tag === 'BLOCKQUOTE') { pushText('quote', child); continue; }
-        if (tag === 'HR') { blocks.push({ type: 'hr' }); continue; }
+        if (/^H[1-6]$/.test(tag)) { yield* pushText('h' + tag[1], child); continue; }
+        if (tag === 'P') { yield* pushText('p', child); continue; }
+        if (tag === 'BLOCKQUOTE') { yield* pushText('quote', child); continue; }
+        if (tag === 'HR') { yield { type: 'hr' }; continue; }
 
         if (tag === 'PRE') {
           const code = child.querySelector('code') || child;
           const cls = (code.getAttribute('class') || '') + ' ' + (child.getAttribute('class') || '');
           const m = /language-([\w+#-]+)/.exec(cls);
           const txt = (code.textContent || '').replace(/\n+$/, '');
-          if (txt.trim()) blocks.push({ type: 'code', lang: m ? m[1] : '', code: txt });
+          if (txt.trim()) yield { type: 'code', lang: m ? m[1] : '', code: txt };
           continue;
         }
 
         if (tag === 'UL' || tag === 'OL') {
           const items = [];
-          for (const li of child.children) {
-            if (li.tagName !== 'LI' || skipNode(li)) continue;
-            const inl = inlineOf(li);
-            if (textOf(inl)) items.push(inl);
-            /* 嵌套列表压平成同级，缩进两格 */
-            for (const sub of li.querySelectorAll(':scope > ul > li, :scope > ol > li')) {
-              const si = inlineOf(sub);
-              if (textOf(si)) items.push([{ t: 'text', v: '  - ' }].concat(si));
-            }
-          }
-          if (items.length) blocks.push({ type: 'list', ordered: tag === 'OL', items: items });
+          listItems(child,items);
+          if (items.length) yield { type: 'list', ordered: tag === 'OL', items: items };
           continue;
         }
 
@@ -145,7 +153,7 @@
             }
             if (cells.length) rows.push(cells);
           }
-          if (rows.length) blocks.push({ type: 'table', rows: rows });
+          if (rows.length) yield { type: 'table', rows: rows };
           continue;
         }
 
@@ -156,15 +164,14 @@
           if (/^(P|DIV|SECTION|ARTICLE|UL|OL|LI|TABLE|PRE|H[1-6]|BLOCKQUOTE|HR|FIGURE|DETAILS|SUMMARY)$/.test(c.tagName)) return true;
           return c.tagName.indexOf('-') > 0;   /* 自定义元素当容器 */
         });
-        if (hasBlockChild) { walk(child); continue; }
+        if (hasBlockChild) { yield* walk(child); continue; }
 
-        const inl = inlineOf(child).filter(function (i) { return !(i.t === 'text' && !i.v.trim()); });
-        if (textOf(inl)) blocks.push({ type: 'text', kind: 'p', inlines: inl });
+        const inl = inlineOf(child);
+        if (textOf(inl)) yield { type: 'text', kind: 'p', inlines: inl };
       }
     }
 
-    walk(root);
-    return blocks;
+    yield* walk(root);
   }
 
   /* ---------- 2. 块 → Markdown ---------- */
@@ -172,6 +179,7 @@
   function mdInline(inlines) {
     return (inlines || []).map(function (i) {
       switch (i.t) {
+        case 'br': return '  \n';
         case 'code': return '`' + i.v.replace(/`/g, '\\`') + '`';
         case 'bold': return '**' + i.v.trim() + '**';
         case 'italic': return '*' + i.v.trim() + '*';
@@ -180,12 +188,17 @@
         case 'math': return (i.display ? '\n$$\n' + i.tex + '\n$$\n' : '$' + i.tex + '$');
         default: return i.v || '';
       }
-    }).join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    }).join('').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  function needsTitle(blocks, title) {
+    const first = blocks[0];
+    return title && !(first?.kind === 'h1' && textOf(first.inlines) === title);
   }
 
   function toMarkdown(blocks, title) {
     const out = [];
-    if (title) out.push('# ' + title, '');
+    if (needsTitle(blocks,title)) out.push('# ' + title, '');
     for (const b of blocks) {
       if (b.type === 'hr') { out.push('---', ''); continue; }
       if (b.type === 'text') {
@@ -197,8 +210,8 @@
         continue;
       }
       if (b.type === 'list') {
-        b.items.forEach(function (item, idx) {
-          out.push((b.ordered ? (idx + 1) + '. ' : '- ') + mdInline(item));
+        b.items.forEach(function (item) {
+          out.push(item.indent + item.marker + mdInline(item.inlines));
         });
         out.push('');
         continue;
@@ -229,39 +242,30 @@
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
-  function htmlInline(inlines) {
-    return (inlines || []).map(function (i) {
-      switch (i.t) {
-        case 'code': return '<code>' + esc(i.v) + '</code>';
-        case 'bold': return '<strong>' + esc(i.v) + '</strong>';
-        case 'italic': return '<em>' + esc(i.v) + '</em>';
-        case 'link': return '<a href="' + esc(i.href) + '">' + esc(i.v || i.href) + '</a>';
-        case 'img': return '<img src="' + esc(i.src) + '" alt="' + esc(i.alt || '') + '">';
-        case 'math': return '<span class="tex">' + esc(i.tex) + '</span>';
-        default: return esc(i.v || '');
-      }
-    }).join('');
-  }
-
-  function toHtmlDoc(root, title) {
-    /* 直接克隆 DOM 再修：MathML 原样保留，浏览器能自己排公式，
-       比在 JS 里重建一遍靠谱得多 */
-    const clone = root.cloneNode(true);
-    clone.querySelectorAll('[data-gmlbar],button,svg,script,style').forEach(function (n) { n.remove(); });
+  function htmlFragment(nodes) {
+    const clone = document.createElement('div');
+    for (const node of nodes) clone.appendChild(node.cloneNode(true));
+    clone.querySelectorAll('[data-gmlbar],[data-gml-time],.gml-time-bar,button,svg,script,style').forEach(function (n) { n.remove(); });
     /* KaTeX 的可见部分靠它自己的 CSS，脱离页面就散架；
        换成它内部的 MathML 版本，任何浏览器都能渲染 */
     clone.querySelectorAll('.katex').forEach(function (k) {
-      const math = k.querySelector('.katex-mathml math');
-      if (!math) { k.remove(); return; }
+      const math = k.querySelector('math');
+      if (!math) {
+        k.replaceWith(document.createTextNode(texOf(k) || k.textContent.trim() || '[公式]'));
+        return;
+      }
       const wrap = document.createElement('span');
-      wrap.appendChild(math.cloneNode(true));
+      wrap.appendChild(math);
       k.replaceWith(wrap);
     });
     clone.querySelectorAll('.katex-display').forEach(function (d) {
       if (!d.textContent.trim() && !d.querySelector('math')) d.remove();
     });
 
-    const body = clone.innerHTML;
+    return clone.innerHTML;
+  }
+
+  function toHtmlDoc(body, title) {
     return '<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8">' +
       '<title>' + esc(title || 'Gemini 报告') + '</title>' +
       '<style>' +
@@ -292,13 +296,13 @@
     return t;
   })();
 
-  function crc32(u8) {
-    let c = 0xFFFFFFFF;
+  function crc32(u8, previous) {
+    let c = previous ^ 0xFFFFFFFF;
     for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
     return (c ^ 0xFFFFFFFF) >>> 0;
   }
 
-  function zipStore(files) {
+  function* zipStore(files) {
     const enc = new TextEncoder();
     const d = new Date();
     const dosTime = ((d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)) & 0xFFFF;
@@ -309,8 +313,19 @@
 
     for (const f of files) {
       const name = enc.encode(f.name);
-      const data = f.data;
-      const crc = crc32(data);
+      const chunks = [];
+      let crc = 0, length = 0, sinceYield = 0;
+      for (let i=0; i<f.xml.length; i++) {
+        const bytes = enc.encode(f.xml[i]);
+        chunks.push(bytes);
+        length += bytes.length;
+        crc = crc32(bytes,crc);
+        sinceYield += bytes.length;
+        if (sinceYield >= 256 * 1024) {
+          yield 97 + Math.floor(3 * i / f.xml.length);
+          sinceYield = 0;
+        }
+      }
 
       const lh = new DataView(new ArrayBuffer(30));
       lh.setUint32(0, 0x04034b50, true);
@@ -320,11 +335,12 @@
       lh.setUint16(10, dosTime, true);
       lh.setUint16(12, dosDate, true);
       lh.setUint32(14, crc, true);
-      lh.setUint32(18, data.length, true);
-      lh.setUint32(22, data.length, true);
+      lh.setUint32(18, length, true);
+      lh.setUint32(22, length, true);
       lh.setUint16(26, name.length, true);
       lh.setUint16(28, 0, true);
-      parts.push(new Uint8Array(lh.buffer), name, data);
+      parts.push(new Uint8Array(lh.buffer), name);
+      for (const chunk of chunks) parts.push(chunk);
 
       const cd = new DataView(new ArrayBuffer(46));
       cd.setUint32(0, 0x02014b50, true);
@@ -335,8 +351,8 @@
       cd.setUint16(12, dosTime, true);
       cd.setUint16(14, dosDate, true);
       cd.setUint32(16, crc, true);
-      cd.setUint32(20, data.length, true);
-      cd.setUint32(24, data.length, true);
+      cd.setUint32(20, length, true);
+      cd.setUint32(24, length, true);
       cd.setUint16(28, name.length, true);
       cd.setUint16(30, 0, true);
       cd.setUint16(32, 0, true);
@@ -346,7 +362,7 @@
       cd.setUint32(42, offset, true);
       central.push(new Uint8Array(cd.buffer), name);
 
-      offset += 30 + name.length + data.length;
+      offset += 30 + name.length + length;
     }
 
     let cdSize = 0;
@@ -357,13 +373,13 @@
     eocd.setUint16(10, files.length, true);
     eocd.setUint32(12, cdSize, true);
     eocd.setUint32(16, offset, true);
-    return new Blob(parts.concat(central, [new Uint8Array(eocd.buffer)]), { type: 'application/zip' });
+    return new Blob(parts.concat(central, [new Uint8Array(eocd.buffer)]), { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
   }
 
   /* ---------- 5. 块 → Word（最小 OOXML） ---------- */
 
   function xesc(s) {
-    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    return String(s).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/\t/g, ' ');
   }
 
@@ -392,6 +408,7 @@
   function wInline(inlines) {
     return (inlines || []).map(function (i) {
       switch (i.t) {
+        case 'br': return '<w:r><w:br/></w:r>';
         case 'code': return wRun(i.v, { mono: true, color: 'A31515' });
         case 'bold': return wRun(i.v, { b: true });
         case 'italic': return wRun(i.v, { i: true });
@@ -403,9 +420,9 @@
     }).join('');
   }
 
-  function toDocx(blocks, title) {
+  function wordContent(blocks, title) {
     const body = [];
-    if (title) body.push(wPara(wRun(title, { b: true, sz: 44 }), { after: 240 }));
+    if (needsTitle(blocks,title)) body.push(wPara(wRun(title, { b: true, sz: 44 }), { after: 240 }));
 
     for (const b of blocks) {
       if (b.type === 'hr') { body.push(wPara(wRun('─'.repeat(40), { color: '999999' }))); continue; }
@@ -426,9 +443,9 @@
         continue;
       }
       if (b.type === 'list') {
-        b.items.forEach(function (item, idx) {
-          const mark = b.ordered ? (idx + 1) + '. ' : '• ';
-          body.push(wPara(wRun(mark) + wInline(item)));
+        b.items.forEach(function (item) {
+          const mark = item.marker === '- ' ? '• ' : item.marker;
+          body.push(wPara(wRun(item.indent + mark) + wInline(item.inlines)));
         });
         continue;
       }
@@ -447,9 +464,14 @@
       }
     }
 
-    const documentXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    return body.join('');
+  }
+
+  function packWord(content) {
+    const prefix = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
       '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
-      '<w:body>' + body.join('') +
+      '<w:body>';
+    const suffix =
       '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>' +
       '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>' +
       '</w:body></w:document>';
@@ -466,11 +488,10 @@
       '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
       '</Relationships>';
 
-    const enc = new TextEncoder();
     return zipStore([
-      { name: '[Content_Types].xml', data: enc.encode(contentTypes) },
-      { name: '_rels/.rels', data: enc.encode(rels) },
-      { name: 'word/document.xml', data: enc.encode(documentXml) }
+      { name: '[Content_Types].xml', xml: [contentTypes] },
+      { name: '_rels/.rels', xml: [rels] },
+      { name: 'word/document.xml', xml: [prefix,...content,suffix] }
     ]);
   }
 
@@ -521,41 +542,103 @@
   }
 
   function titleOf(panel) {
-    const h = panel.querySelector('h1, .title, [class*="title"]');
+    const h = pickRoot(panel).querySelector('h1') || panel.querySelector('.title, [class*="title"]');
     const t = h && (h.textContent || '').trim();
     return t || (document.title || '').replace(/\s*-\s*Google Gemini\s*$/, '') || 'Gemini 报告';
   }
 
-  function build(panel) {
+  function source(panel) {
     panel = panel || document.querySelector('deep-research-immersive-panel.gml-live, immersive-panel.gml-live');
     if (!panel) throw new Error('没有已展开的报告面板');
-    const root = pickRoot(panel);
-    return { panel: panel, root: root, title: titleOf(panel), blocks: blocksOf(root) };
+    return { panel, root:pickRoot(panel), title:titleOf(panel) };
   }
 
+  // 只在导出期间保存节点快照。每批结束后交还主线程，允许绘制进度和取消。
+  const pause = () => new Promise(resolve => setTimeout(resolve,0));
+  async function save(format, {panel, signal, progress} = {}) {
+    const src = source(panel);
+    const {root,title} = src;
+    const html = format === 'html', word = format === 'docx';
+    const parts = [];
+    let batch = [], count = 0, steps = 0, started = performance.now();
+    const nodes = Array.from(root.childNodes);
+    const check = () => {
+      signal?.throwIfAborted();
+      if (!root.isConnected || pickRoot(src.panel) !== root || (nodes.length && nodes[0].parentNode !== root)) {
+        throw new DOMException('报告已切换','AbortError');
+      }
+    };
+    const flush = () => {
+      if (!batch.length) return;
+      const heading = parts.length ? '' : title;
+      if (html) parts.push(htmlFragment(batch));
+      else if (word) parts.push(wordContent(batch,heading));
+      else parts.push(toMarkdown(batch,heading));
+      batch = [];
+    };
+    progress?.(0);
+    await pause();
+    check();
+    // HTML 不经过中间块结构，直接按正文的子节点克隆并保留 MathML。
+    for (const node of nodes) {
+      const entries = html ? [node] : node.nodeType === 1 ? blocksOf({children:[node]}) : [];
+      for (const entry of entries) {
+        batch.push(entry);
+        if (batch.length >= (html ? 16 : 48) || performance.now() - started >= 7) flush();
+        if (++steps >= 384 || performance.now() - started >= 7) {
+          steps = 0;
+          progress?.(Math.floor(95 * count / nodes.length));
+          await pause();
+          check();
+          started = performance.now();
+        }
+      }
+      count++;
+    }
+    flush();
+    if (!parts.length) throw new Error('没有可导出的内容');
+    progress?.(96);
+    await pause();
+    check();
+    let blob;
+    if (word) {
+      const zip = packWord(parts);
+      let step = zip.next();
+      while (!step.done) {
+        progress?.(step.value);
+        await pause();
+        check();
+        step = zip.next();
+      }
+      blob = step.value;
+    } else if (html) blob = new Blob([toHtmlDoc(parts.join(''),title)], {type:'text/html;charset=utf-8'});
+    else blob = new Blob([parts.join('\n')], {type:'text/markdown;charset=utf-8'});
+    check();
+    download(blob,safeName(title) + '.' + format);
+    return blob.size;
+  }
+
+  // 保留控制台同步读取接口，工具栏下载走分批路径。
   window.__gmExport = {
-    blocks: function () { return build().blocks; },
-    markdown: function () { const b = build(); return toMarkdown(b.blocks, b.title); },
-    html: function () { const b = build(); return toHtmlDoc(b.root, b.title); },
-    docx: function () { const b = build(); return toDocx(b.blocks, b.title); },
-    saveMarkdown: function () {
-      const b = build();
-      const md = toMarkdown(b.blocks, b.title);
-      download(new Blob([md], { type: 'text/markdown;charset=utf-8' }), safeName(b.title) + '.md');
-      return md.length;
+    blocks() { return Array.from(blocksOf(source().root)); },
+    markdown(panel) {
+      const {root,title} = source(panel);
+      return toMarkdown(Array.from(blocksOf(root)),title);
     },
-    saveHtml: function () {
-      const b = build();
-      const html = toHtmlDoc(b.root, b.title);
-      download(new Blob([html], { type: 'text/html;charset=utf-8' }), safeName(b.title) + '.html');
-      return html.length;
+    html() {
+      const {root,title} = source();
+      return toHtmlDoc(htmlFragment(root.childNodes),title);
     },
-    saveDocx: function () {
-      const b = build();
-      const blob = toDocx(b.blocks, b.title);
-      download(blob, safeName(b.title) + '.docx');
-      return blob.size;
+    docx() {
+      const {root,title} = source();
+      const zip = packWord([wordContent(Array.from(blocksOf(root)),title)]);
+      let step = zip.next();
+      while (!step.done) step = zip.next();
+      return step.value;
     },
-    copyMarkdown: function () { const b = build(); return copyText(toMarkdown(b.blocks, b.title)); }
+    saveMarkdown: options => save('md',options),
+    saveHtml: options => save('html',options),
+    saveDocx: options => save('docx',options),
+    copyMarkdown: ({panel} = {}) => copyText(window.__gmExport.markdown(panel))
   };
 })();

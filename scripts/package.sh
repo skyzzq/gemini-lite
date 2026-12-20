@@ -23,7 +23,7 @@ FILES=(
   icons/icon128.png
 )
 
-rm -rf dist
+rm -f -- "${OUT}"
 mkdir -p dist
 zip -q -X "${OUT}" "${FILES[@]}"
 

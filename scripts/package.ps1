@@ -2,12 +2,11 @@
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 
-$manifest = Get-Content manifest.json -Raw | ConvertFrom-Json
+$manifest = Get-Content manifest.json -Raw -Encoding utf8 | ConvertFrom-Json
 $version  = $manifest.version
 $out      = "dist/gemini-lite-$version.zip"
 
-if (Test-Path dist) { Remove-Item dist -Recurse -Force }
-New-Item -ItemType Directory dist | Out-Null
+New-Item -ItemType Directory -Path dist -Force | Out-Null
 
 $files = @(
   'manifest.json', 'lite.js', 'export.js', 'bridge.js', 'popup.html', 'popup.js',
@@ -15,7 +14,8 @@ $files = @(
 )
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::Open((Join-Path (Get-Location) $out), 'Create')
+$stream = [System.IO.File]::Create((Join-Path (Get-Location) $out))
+$zip = [System.IO.Compression.ZipArchive]::new($stream, [System.IO.Compression.ZipArchiveMode]::Create)
 try {
   foreach ($f in $files) {
     $entry = $f -replace '\\', '/'

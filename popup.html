@@ -53,6 +53,9 @@
   <label class="row"><input type="checkbox" id="fold"><span>折叠较早的对话轮次</span></label>
   <div class="hint">折叠只影响屏幕外的旧轮次，滚动时逐轮展开。</div>
 
+  <label class="row"><input type="checkbox" id="timing"><span>显示每轮对话时间与耗时</span></label>
+  <div class="hint">保存有消息 ID 的回答时间与耗时，不保存回答内容。<button id="clearTimes" type="button">清除本站计时记录</button></div>
+
   <label class="row"><span>字号</span>
     <select id="font">
       <option value="11">字号：超小</option>
@@ -70,7 +73,8 @@
     <button id="hide">收起报告</button>
   </div>
 
-  <p class="foot">面板加载时会先隐藏，等 DOM 建完再一次性显示——这是消除卡死的关键。<br>面板顶部工具条：位置切换 / 字号 / ⤓ 导出（Markdown·Word·HTML）/ 收起。</p>
+  <p role="status" id="status" class="hint"></p>
+  <p class="foot">面板加载时会先隐藏，内容稳定后自动显示，可提前打开。<br>面板顶部工具条：位置切换 / 字号 / ⤓ 导出（Markdown·Word·HTML）/ 收起。</p>
 
 <script src="popup.js"></script>
 </body>

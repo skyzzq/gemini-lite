@@ -11,6 +11,7 @@
     hud: false,      // 右下角诊断面板：默认关闭
     float: false,    // false = Gemini 原生右侧栏（默认），true = 浮层
     fold: false,     // 折叠旧轮次
+    timing: true,    // 每轮对话时间戳与生成耗时：默认开启
     rafFps: 0,       // 0 = 不接管 rAF
     fontPx: 14, fontV: 2,      // 面板字号
   };
@@ -52,39 +53,35 @@
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
       if (changes.cfg) pushCfg();
-      if (changes.cmd && changes.cmd.newValue && changes.cmd.newValue.name) {
-        pushCmd(changes.cmd.newValue.name);
-      }
     });
   } catch (e) {}
 
-  // 页面侧想主动要一次配置；另外把页面上点 × 关 HUD 的真实状态写回 storage
-  /* 页面侧改了字号：写回 storage，走同一条 onChanged 回流，状态只有一份 */
-  window.addEventListener('message', (ev) => {
-    if (ev.source !== window) return;
-    const set = ev.data && ev.data.__gmlite_set;
-    if (!set || typeof set !== 'object') return;
-    try {
-      chrome.storage.local.get({ cfg: DEFAULTS }, (s) => {
-        const next = Object.assign({}, DEFAULTS, s.cfg || {}, set);
-        chrome.storage.local.set({ cfg: next });
-      });
-    } catch (e) {}
-  }, true);
+  // 临时命令只发给当前标签，不写入会广播给所有页面的 storage。
+  chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+    const name = msg && msg.__gmlite_cmd;
+    if (!['show', 'hide', 'clearTimes'].includes(name)) return;
+    pushCmd(name);
+    reply({ ok: true });
+  });
 
   window.addEventListener('message', (ev) => {
-    if (ev.source !== window) return;
+    if (ev.source !== window || ev.origin !== location.origin) return;
     const d = ev.data;
     if (!d || typeof d !== 'object') return;
     if (d.__gmlite_want_cfg) { pushCfg(); return; }
-    if (d.__gmlite_state && typeof d.__gmlite_state.hud === 'boolean') {
-      chrome.storage.local.get({ cfg: DEFAULTS }, (s) => {
-        const cfg = Object.assign({}, DEFAULTS, s.cfg || {});
-        if (cfg.hud !== d.__gmlite_state.hud) {
-          cfg.hud = d.__gmlite_state.hud;
-          chrome.storage.local.set({ cfg });
-        }
-      });
+    const set = d.__gmlite_set || d.__gmlite_state;
+    if (!set) return;
+    const patch = {};
+    for (const key of ['hud','float','fold','timing']) {
+      if (typeof set[key] === 'boolean') patch[key] = set[key];
     }
+    if (FONT_STEPS.includes(set.fontPx)) patch.fontPx = set.fontPx;
+    if (!Object.keys(patch).length) return;
+    chrome.storage.local.get({ cfg: DEFAULTS }, ({cfg}) => {
+      const next = { ...DEFAULTS, ...cfg };
+      if (Object.keys(patch).some(key => next[key] !== patch[key])) {
+        chrome.storage.local.set({cfg: Object.assign(next, patch)});
+      }
+    });
   });
 })();

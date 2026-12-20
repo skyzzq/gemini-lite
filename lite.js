@@ -1,15 +1,4 @@
-/* Gemini Lite — 运行在页面 MAIN world。
- *
- * 唯一真正解决卡死的那一刀：报告面板（<deep-research-immersive-panel>，
- * 内含 5.6 万节点 / 680 个 MathML 公式）不要在构建期参与布局——
- * 先 display:none 让 DOM 静默长完，节点数稳定后再一次性显示。
- * 实测：110% CPU 卡死 -> 加载期 41.8% -> 稳定后 0%。
- *
- * 其余功能默认全部关掉，不替 Google 干多余的活：
- *   hud=false   不做每秒强制布局采样
- *   rafFps=0    不接管 requestAnimationFrame
- *   fold=false  不用 MutationObserver 盯整棵树
- */
+/* Gemini Lite — 页面主逻辑。面板按实例等待，正文由 CSS 自动分块。 */
 (function () {
   'use strict';
   if (window.__GMLITE__) return;
@@ -22,6 +11,7 @@
     hud: false,
     float: false,   // 默认就用 Gemini 自己的右侧栏，浮层由按钮手动切
     fold: false,
+    timing: true,   // 每轮回答右下角显示时间戳与耗时
     keep: 8,
     rafFps: 0,
     fontPx: 14,      // 整体上移一档后的"标准"
@@ -43,13 +33,8 @@
    Gemini 的 flex、grid 和表格排布打乱，出现错位和黑块。 */
 :root { --gml-font: 12px; }
 
-/* 等待期：只在 <html> 上挂 gml-wait 时藏起来。
-   这样"显示"只需摘掉这个祖先标记，面板回到 Gemini 自己的 display，
-   不与它的 position/height/滚动容器打架。 */
-html.gml-wait deep-research-immersive-panel,
-html.gml-wait immersive-panel,
-deep-research-immersive-panel.gml-off,
-immersive-panel.gml-off {
+/* 只控制最外层面板。即使在同一页面连续打开报告，新面板首帧也不参与布局。 */
+:is(immersive-panel,deep-research-immersive-panel):not(.gml-live):not(:is(immersive-panel,deep-research-immersive-panel) *) {
   display: none !important;
 }
 
@@ -67,7 +52,8 @@ immersive-panel.gml-live {
 /* 报告正文的大块：离屏的不参与布局/绘制。
    实测这份报告 72 个块、24k 节点，整树强制布局 1054.6ms → 197.5ms（5.3 倍）。
    contain-intrinsic-size 先给一个均值兜底，块被渲染过一次后浏览器自己记住真实高度。 */
-.gml-cv {
+:is(immersive-panel,deep-research-immersive-panel).gml-live .markdown-main-panel > * {
+  contain-intrinsic-size: auto 240px !important;
   content-visibility: auto !important;
 }
 
@@ -91,7 +77,7 @@ chat-window.immersives-mode:has(deep-research-immersive-panel.gml-float) {
 
 /* 打印 / 导出 PDF 时必须全部渲染，否则只有首屏 */
 @media print {
-  .gml-cv { content-visibility: visible !important; }
+  :is(immersive-panel,deep-research-immersive-panel).gml-live .markdown-main-panel > *, .gml-folded { content-visibility: visible !important; }
 }
 
 deep-research-immersive-panel.gml-live.gml-float,
@@ -163,9 +149,52 @@ immersive-panel.gml-live pre {
   overflow-x: auto !important;
 }
 
+/* 每轮对话时间戳与生成耗时（右下角徽标） */
+.gml-time-bar {
+  display: flex !important;
+  justify-content: flex-end !important;
+  align-items: center !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  padding: 4px 8px 6px 0 !important;
+  margin: 4px 0 0 auto !important;
+  pointer-events: none !important;
+}
+.gml-time-badge {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  font-size: 11.5px !important;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  line-height: 1.4 !important;
+  color: rgba(145, 155, 170, 0.85) !important;
+  background: rgba(125, 140, 165, 0.08) !important;
+  border: 1px solid rgba(125, 140, 165, 0.16) !important;
+  border-radius: 6px !important;
+  padding: 2px 8px !important;
+  font-variant-numeric: tabular-nums !important;
+  letter-spacing: 0.2px !important;
+  pointer-events: auto !important;
+  user-select: none !important;
+  transition: background .15s ease, color .15s ease, border-color .15s ease !important;
+}
+.gml-time-badge:hover {
+  background: rgba(125, 140, 165, 0.18) !important;
+  border-color: rgba(125, 140, 165, 0.3) !important;
+  color: rgba(210, 220, 235, 0.95) !important;
+}
+.gml-time-badge.gml-time-live {
+  border-color: rgba(66, 133, 244, 0.45) !important;
+  color: rgba(66, 133, 244, 0.95) !important;
+  background: rgba(66, 133, 244, 0.08) !important;
+}
+html.gml-no-timing .gml-time-bar {
+  display: none !important;
+}
+
 /* 折叠（默认关闭）：命中的是对话轮次，不是报告面板 */
 .gml-folded {
-  content-visibility: hidden !important;
+  content-visibility: auto !important;
   contain-intrinsic-size: auto 500px !important;
 }
 
@@ -199,8 +228,6 @@ immersive-panel.gml-live pre {
 `;
 
   (function injectCSS() {
-    /* 先把面板挡在布局树外，必须在注入样式的同时完成 */
-    try { document.documentElement.classList.add('gml-wait'); } catch (e) {}
     const put = (root) => {
       if (document.getElementById('gmlite-style')) return;
       const s = document.createElement('style');
@@ -246,19 +273,15 @@ immersive-panel.gml-live pre {
   const PANEL_LIVE = 'deep-research-immersive-panel.gml-live, immersive-panel.gml-live';
 
   let floatOn = CFG.float === true;
-  /* 用户收起的是"当前这一份报告"，不是一个全局开关。
-     用 WeakMap 记住「收起那一刻的节点数」：同一个面板节点里换了一份新报告
-     （节点数变了）就当作新内容，自动重新放出 —— 否则收起一次之后，
-     再点开新报告会被这条记录一直挡着，表现就是"回复无法展开"。 */
-  let hiddenAt = new WeakMap();
-  const rememberHidden = (el) => hiddenAt.set(el, el.getElementsByTagName('*').length);
-  const forgetHidden = () => { hiddenAt = new WeakMap(); };
+  const panels = new Map();
+  const postSetting = patch => window.postMessage({ __gmlite_set: patch }, '*');
 
   function setFloat(on) {
-    floatOn = !!on;
+    floatOn = CFG.float = !!on;
+    if (!panels.size) return floatOn;
     const keep = captureScroll();
-    for (const el of document.querySelectorAll(PANEL_SEL)) {
-      el.classList.toggle('gml-float', floatOn);
+    for (const el of panels.keys()) {
+      el.classList.toggle('gml-float', floatOn && el.classList.contains('gml-live'));
     }
     /* 浮层 = 对话该占满整行；默认位置 = 两列。改完列宽会把对话挤动，所以还原滚动位置。 */
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -269,51 +292,17 @@ immersive-panel.gml-live pre {
     return floatOn;
   }
 
-  /* 给报告正文的分块加 content-visibility，离屏块不参与布局。
-     用固定均值做 contain-intrinsic-size：不读 scrollHeight，避免为了测尺寸
-     反而先付一次全树布局；块真正渲染过一次后浏览器会记住它的高度。 */
-  const CV_EST = 240;
-  function decorateForSpeed(panel) {
-    try {
-      const blocks = panel.querySelectorAll('.markdown-main-panel > *');
-      for (const b of blocks) {
-        if (b.dataset.gmlCv === '1') continue;
-        b.style.setProperty('contain-intrinsic-size', 'auto ' + CV_EST + 'px');
-        b.classList.add('gml-cv');
-        b.dataset.gmlCv = '1';
-      }
-    } catch (e) {}
-  }
-
-  /* 面板张着的时候还在流式追加内容（新报告边生成边长）。
-     只靠放出那一刻扫一遍，后来的块全都裸奔，布局成本又回来了 ——
-     所以挂一个防抖 MutationObserver 持续补标记。 */
-  let cvObs = null, cvTimer = 0;
-  function watchBlocks() {
-    if (cvObs) return;
-    const run = () => {
-      cvTimer = 0;
-      for (const p of document.querySelectorAll(PANEL_SEL)) {
-        if (p.classList.contains('gml-live')) decorateForSpeed(p);
-      }
-    };
-    cvObs = new MutationObserver(() => {
-      if (cvTimer) return;
-      cvTimer = setTimeout(run, 300);
-    });
-    cvObs.observe(document.body || document.documentElement, { childList: true, subtree: true });
-  }
-
   /* 对话区的滚动位置：面板张开会改高度，Gemini 会把对话滚到底部。
      这里在张开的瞬间记下位置，布局稳定后再放回去，并在稍后补两次，
      给 Gemini 自己的 autoscroll 留出时间窗；用户一旦自己滚了就立刻停手。 */
-  const KEEP_SEL = '.chat-history, .chat-history-scroll-container, .chat-window, .conversation-container';
-  let userTouched = false;
+  const KEEP_SEL = '.chat-history, .chat-history-scroll-container, .chat-window';
+  let scrollEpoch = 0;
   for (const t of ['wheel', 'touchstart', 'keydown', 'mousedown']) {
-    window.addEventListener(t, () => { userTouched = true; }, { capture: true, passive: true });
+    window.addEventListener(t, () => { scrollEpoch++; }, { capture: true, passive: true });
   }
   function captureScroll() {
     const keep = [];
+    keep.epoch = ++scrollEpoch;
     try {
       for (const el of document.querySelectorAll(KEEP_SEL)) {
         if (el.scrollHeight > el.clientHeight + 4) keep.push([el, el.scrollTop]);
@@ -323,9 +312,8 @@ immersive-panel.gml-live pre {
   }
   function restoreScroll(keep) {
     if (!keep || !keep.length) return;
-    userTouched = false;
     const put = () => {
-      if (userTouched) return;
+      if (keep.epoch !== scrollEpoch) return;
       for (const [el, top] of keep) {
         if (!el.isConnected) continue;
         if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
@@ -337,96 +325,129 @@ immersive-panel.gml-live pre {
     setTimeout(put, 1200);
   }
 
-  /* Gemini 用 chat-window 上的 immersives-mode 决定 grid 列：
-     有它 = 527px + 1055px 两列（对话被压窄），没有它 = 单列满宽。
-     面板 display:none 后这个类还在，对话就一直窄着 —— 这就是"收起后没恢复全页"。
-     规则：只有「面板可见且不是浮层」时才该有两列。 */
-  function showPanel(on) {
-    const els = document.querySelectorAll(PANEL_SEL);
-    for (const el of els) {
-      if (on) {
-        el.classList.add('gml-live');
-        el.classList.remove('gml-off');
-        if (floatOn) el.classList.add('gml-float');
-      } else {
-        el.classList.remove('gml-live', 'gml-float');
-        el.classList.add('gml-off');
-      }
-    }
-    if (on) {
-      /* 摘掉祖先上的等待标记 —— 这是"让面板进入布局树"的唯一动作 */
-      try { document.documentElement.classList.remove('gml-wait'); } catch (e) {}
-    }
-    if (on && els.length) { try { ensureToolbar(); } catch (e) {} }
-    if (on) {
-      /* display:none 期间尺寸为 0，Angular 的 ResizeObserver 收到 0 不会重测，
-         放出后连发两帧 rAF 再 dispatch resize，让横向滚动容器重算 scrollWidth。 */
-      if (els.length) {
-        decorateForSpeed(els[0]);
-        try { watchBlocks(); } catch (e) {}
-        /* 记下对话区当前的滚动位置：面板进布局树会改变可用高度，
-           Gemini 自己又会把对话滚到底部（它对 resize/高度变化有 autoscroll），
-           所以这里既不去派发 window 的 resize，也在布局后把位置还原。 */
-        const keep = captureScroll();
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-          try {
-            for (const el of els) {
-              el.dispatchEvent(new Event('scroll'));
-              for (const h of el.querySelectorAll('horizontal-scroll-wrapper, .horizontal-scroll-wrapper')) {
-                if (h.scrollWidth > h.clientWidth) h.dispatchEvent(new Event('scroll'));
-              }
-            }
-          } catch (e) {}
-          restoreScroll(keep);
-        }));
-      }
-    }
-    return els.length;
+  const BODY_SEL = '.markdown-main-panel';
+  function clearWait(s) {
+    clearTimeout(s.idle);
+    clearTimeout(s.deadline);
+    clearTimeout(s.hint);
+    s.notice?.remove();
+    s.notice = null;
   }
 
-  /* 看守器：面板是异步长出来的，只有「长完了」才让进布局树。
-     面板显示后每轮只是两次 querySelectorAll，几乎零成本。 */
-  (function watcher() {
-    const seen = new WeakMap();
-    setInterval(() => {
-      const els = document.querySelectorAll(PANEL_SEL);
-      if (!els.length) return;
-      for (const p of els) {
-        if (p.classList.contains('gml-live')) { seen.delete(p); continue; }
-        const n = p.getElementsByTagName('*').length;
-        if (hiddenAt.has(p)) {
-          const was = hiddenAt.get(p);
-          /* 节点数变了 = 又长出一份新报告，玩家的"收起"不再适用 */
-          const fresh = n !== was && (n > was * 1.2 + 20 || n < was * 0.8);
-          /* Gemini 展开面板时会挂 ng-animating：这也是"用户又要看"的信号 */
-          const opening = p.classList.contains('ng-animating');
-          if (!fresh && !opening) continue;
-          hiddenAt.delete(p);
-        }
-        const now = Date.now();
-        const st = seen.get(p) || { last: -1, stable: 0, since: now, grew: now };
-        if (n === st.last) st.stable++;
-        else { st.stable = 0; st.last = n; st.grew = now; }
-        seen.set(p, st);
-        /* 太早放出来 = 边建边布局，5.6 万节点会一直重排（实测又回到 125% CPU）。
-           要连续 3 次（约 2.1s）节点数不变才算长完；超过 20s 还没稳定就兜底放行。 */
-        /* 判据只有两条，都是为了别在"还在生成"的时候把它放进布局树：
-           ① 连续 6 秒没有新节点（网络停顿会让计数短暂不动，2.1s 根本不够，
-              实测提前放出立刻回到 134% CPU 把主线程占死）；
-           ② 45 秒兜底，避免某些报告一直缓慢增长导致面板永远不出现。 */
-        const idle = n > 0 && now - (st.grew || st.since) > 6000;
-        const giveUp = now - st.since > 45000;
-        if (idle || giveUp) { showPanel(true); seen.delete(p); try { sync(); } catch (e) {} }
+  function showOne(s, on) {
+    clearWait(s);
+    s.mode = on ? 'live' : 'hidden';
+    const el = s.el;
+    const keep = captureScroll();
+    el.classList.toggle('gml-off', !on);
+    el.classList.toggle('gml-float', on && floatOn);
+    el.classList.toggle('gml-live', on);
+    if (on) ensureToolbar(s);
+    requestAnimationFrame(() => requestAnimationFrame(() => restoreScroll(keep)));
+    sync();
+  }
+
+  function showPanel(on) {
+    for (const s of panels.values()) showOne(s, on);
+  }
+
+  function showWaitHint(s) {
+    if (s.mode !== 'waiting' || !s.el.isConnected || s.notice) return;
+    const notice = s.notice = document.createElement('div');
+    notice.dataset.gmlWaiting = '1';
+    notice.style.cssText = 'position:fixed;right:18px;bottom:72px;z-index:2147483500;' +
+      'padding:10px 14px;background:#232832;color:#fff;border-radius:10px;font:13px system-ui';
+    notice.append('报告内容仍在加载 ');
+    const open = document.createElement('button');
+    open.style.cssText = btnCss();
+    open.textContent = '立即显示';
+    open.onclick = () => showOne(s,true);
+    notice.append(open);
+    const md = document.createElement('button');
+    md.style.cssText = btnCss();
+    md.textContent = '下载当前内容 (.md)';
+    md.onclick = async () => {
+      md.disabled = true;
+      try {
+        if (!s.body?.childElementCount) throw Error('空报告');
+        await window.__gmExport.saveMarkdown({panel:s.el});
+        md.textContent = '已发起下载';
+      } catch { md.textContent = '内容未就绪，重试'; }
+      finally { md.disabled = false; }
+    };
+    notice.append(md);
+    document.body.append(notice);
+  }
+
+  // 变更期间只重置安静窗口，在暂停后才数一次元素。45 秒期限独立于安静窗口。
+  function settle(s) {
+    clearTimeout(s.idle);
+    s.idle = setTimeout(() => {
+      if (!s.el.isConnected || s.mode !== 'waiting') return;
+      const root = s.body || s.el;
+      const size = root.getElementsByTagName('*').length;
+      if (!size && !root.textContent.trim()) return;
+      const delay = !s.body ? 6000 : size < 2000 ? 900 : size < 10000 ? 2000 : size < 30000 ? 4000 : 6000;
+      s.idle = setTimeout(() => {
+        if (s.el.isConnected && s.mode === 'waiting') showOne(s,true);
+      }, delay - 800);
+    }, 800);
+  }
+
+  function waitForPanel(s) {
+    clearWait(s);
+    s.mode = 'waiting';
+    s.el.classList.remove('gml-live','gml-float','gml-off');
+    s.deadline = setTimeout(() => {
+      if (s.el.isConnected && s.mode === 'waiting') showOne(s,true);
+    }, 45000);
+    s.hint = setTimeout(() => showWaitHint(s), 1400);
+    settle(s);
+  }
+
+  function trackPanel(el) {
+    if (panels.has(el) || !el.isConnected || el.parentElement?.closest(PANEL_SEL)) return;
+    const s = { el, body: el.querySelector(BODY_SEL), mode: 'waiting' };
+    panels.set(el, s);
+    s.observer = new MutationObserver(records => {
+      if (!el.isConnected) return;
+      // Gemini 可能复用外壳。正文节点更换时重新计时，流式追加则不重新隐藏。
+      const previous = s.body;
+      if (!previous || !el.contains(previous)) s.body = el.querySelector(BODY_SEL);
+      const changedRoot = previous !== s.body;
+      const replacedContents = !changedRoot && s.body && records.some(r =>
+        r.target === s.body && r.removedNodes.length > 0 &&
+        !r.previousSibling && !r.nextSibling && r.removedNodes[0].nodeType === 1);
+      if (changedRoot || replacedContents) {
+        s.job?.abort();
+        // 在等待中更换 DOM 只重置安静窗口，避免流式重绘无限延长总期限。
+        if (s.mode !== 'waiting' && (previous || s.mode !== 'hidden')) waitForPanel(s);
+        else if (s.mode === 'waiting') settle(s);
+      } else if (s.mode === 'waiting' && records.some(r => !s.body || s.body.contains(r.target))) {
+        settle(s);
       }
-    }, 700);
-  })();
+      if (s.mode === 'live' && !s.toolbar?.isConnected) ensureToolbar(s);
+    });
+    s.observer.observe(el, {subtree:true, childList:true, characterData:true});
+    waitForPanel(s);
+  }
+
+  function releasePanels() {
+    for (const [el,s] of panels) {
+      if (el.isConnected && !el.parentElement?.closest(PANEL_SEL)) continue;
+      clearWait(s);
+      s.observer.disconnect();
+      s.job?.abort();
+      clearTimeout(s.exportTimer);
+      s.toolbar?.remove();
+      el.classList.remove('gml-live','gml-off','gml-float');
+      panels.delete(el);
+    }
+  }
 
   /* ============================================================
    * 4. 面板顶部的两个按钮（默认位置 / 收起）
    * ============================================================ */
-  let toolbar = null, btnFloat = null, btnHide = null, fontSel = null;
-  let btnExport = null, exportMenu = null, exportWrap = null, exportTimer = 0;
-
   function btnCss() {
     return 'padding:6px 13px;border-radius:8px;cursor:pointer;' +
       'border:1px solid rgba(255,255,255,.28);background:rgba(40,44,52,.96);' +
@@ -434,32 +455,26 @@ immersive-panel.gml-live pre {
       'box-shadow:0 2px 10px rgba(0,0,0,.45);pointer-events:auto;-webkit-user-select:none;';
   }
 
-  function flashExport(msg) {
-    if (!btnExport) return;
-    exportMenu.style.display = 'none';
-    btnExport.textContent = msg;
-    if (exportTimer) clearTimeout(exportTimer);
-    exportTimer = setTimeout(() => {
-      exportTimer = 0;
-      if (btnExport) btnExport.textContent = '⤓ 导出';
-    }, 1200);
+  function closeMenus(ev) {
+    if (ev.type === 'keydown' && ev.key !== 'Escape') return;
+    for (const s of panels.values()) {
+      if (s.menu && !s.menu.parentNode.contains(ev.target)) s.menu.style.display = 'none';
+      if (s.menu && ev.key === 'Escape') s.menu.style.display = 'none';
+    }
   }
+  document.addEventListener('pointerdown', closeMenus, true);
+  document.addEventListener('keydown', closeMenus, true);
 
-  /* 点面板别处 / 按 Esc 就把菜单收起来 */
-  function closeExportOnOutside(ev) {
-    if (!exportMenu || exportMenu.style.display !== 'flex') return;
-    if (exportWrap && exportWrap.contains(ev.target)) return;
-    exportMenu.style.display = 'none';
-  }
-  document.addEventListener('pointerdown', closeExportOnOutside, true);
-  document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && exportMenu) exportMenu.style.display = 'none';
-  }, true);
-
-  function ensureToolbar() {
-    if (toolbar && toolbar.isConnected) return;
-    const pnl = document.querySelector(PANEL_SEL);
-    if (!pnl) return;
+  function ensureToolbar(s) {
+    if (s.toolbar?.isConnected) return;
+    const pnl = s.el;
+    let toolbar, btnFloat, btnHide, fontSel, exportWrap, btnExport, exportMenu;
+    function flashExport(msg) {
+      exportMenu.style.display = 'none';
+      btnExport.textContent = msg;
+      clearTimeout(s.exportTimer);
+      s.exportTimer = setTimeout(() => {btnExport.textContent = '⤓ 导出';}, 1800);
+    }
 
     toolbar = document.createElement('div');
     toolbar.setAttribute('data-gmlbar', '1');
@@ -475,6 +490,7 @@ immersive-panel.gml-live pre {
     btnFloat.onclick = (ev) => {
       if (ev) { ev.preventDefault(); ev.stopPropagation(); }
       setFloat(!floatOn);
+      postSetting({float:floatOn});
       sync();
     };
     btnFloat.addEventListener('mousedown', (ev) => ev.stopPropagation(), true);
@@ -486,8 +502,7 @@ immersive-panel.gml-live pre {
     btnHide.textContent = '✕ 收起';
     btnHide.onclick = (ev) => {
       if (ev) { ev.preventDefault(); ev.stopPropagation(); }
-      for (const el of document.querySelectorAll(PANEL_SEL)) rememberHidden(el);
-      showPanel(false);
+      showOne(s,false);
       sync();
     };
     btnHide.addEventListener('mousedown', (ev) => ev.stopPropagation(), true);
@@ -538,13 +553,12 @@ immersive-panel.gml-live pre {
     exportMenu.addEventListener('mousedown', (ev) => ev.stopPropagation(), true);
 
     const EXPORTS = [
-      ['Markdown (.md)', () => window.__gmExport.saveMarkdown()],
-      ['Word (.docx)', () => window.__gmExport.saveDocx()],
-      ['网页 (.html)', () => window.__gmExport.saveHtml()],
-      ['复制 Markdown', () => window.__gmExport.copyMarkdown()]
+      ['Markdown (.md)', 'saveMarkdown'],
+      ['Word (.docx)', 'saveDocx'],
+      ['网页 (.html)', 'saveHtml'],
+      ['复制 Markdown', 'copyMarkdown']
     ];
-    for (const item of EXPORTS) {
-      const label = item[0], fn = item[1];
+    for (const [label, method] of EXPORTS) {
       const it = document.createElement('button');
       it.type = 'button';
       it.textContent = label;
@@ -553,33 +567,38 @@ immersive-panel.gml-live pre {
         'color:#e8eaed;font:500 12px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;';
       it.onmouseenter = () => { it.style.background = 'rgba(255,255,255,.10)'; };
       it.onmouseleave = () => { it.style.background = 'transparent'; };
-      it.onclick = (ev) => {
-        if (ev) { ev.preventDefault(); ev.stopPropagation(); }
-        if (!window.__gmExport) { flashExport('未就绪'); return; }
+      it.onclick = async (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (s.job) return;
+        exportMenu.style.display = 'none';
+        clearTimeout(s.exportTimer);
+        const controller = s.job = new AbortController();
+        const copying = method === 'copyMarkdown';
+        btnExport.textContent = '准备中 · 取消';
         try {
-          const r = fn();
-          /* copyMarkdown 返回 Promise：剪贴板被拒时也不能变成未捕获拒绝 */
-          if (r && typeof r.catch === 'function') {
-            r.then(() => flashExport('✓ 已复制'), () => flashExport('复制被拒'));
-          } else {
-            flashExport('✓ 已导出');
-          }
+          await window.__gmExport[method]({
+            panel:pnl, signal:controller.signal,
+            progress:percent => {btnExport.textContent = percent + '% · 取消';}
+          });
+          flashExport(copying ? '✓ 已复制' : '✓ 已发起下载');
         } catch (e) {
-          console.warn('[Gemini Lite] 导出失败', e);
-          flashExport('导出失败');
-        }
+          flashExport(e.name === 'AbortError' ? '已取消' : copying ? '复制失败' : '导出失败');
+        } finally { s.job = null; }
       };
       exportMenu.appendChild(it);
     }
 
     btnExport.onclick = (ev) => {
       if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+      if (s.job) { s.job.abort(); return; }
       exportMenu.style.display = exportMenu.style.display === 'flex' ? 'none' : 'flex';
     };
 
     exportWrap.append(btnExport, exportMenu);
     toolbar.append(btnFloat, fontSel, exportWrap, btnHide);
 
+    Object.assign(s, {toolbar, btnFloat, fontSel, menu:exportMenu});
     pnl.insertBefore(toolbar, pnl.firstChild);
   }
 
@@ -620,6 +639,7 @@ immersive-panel.gml-live pre {
     btnFold.style.cssText = bs;
     btnFold.onclick = () => {
       CFG.fold = !CFG.fold;
+      postSetting({fold:CFG.fold});
       syncFold();
       sync();
     };
@@ -628,8 +648,6 @@ immersive-panel.gml-live pre {
     btnPanel.style.cssText = bs;
     btnPanel.onclick = () => {
       const live = !!document.querySelector(PANEL_LIVE);
-      if (live) for (const el of document.querySelectorAll(PANEL_SEL)) rememberHidden(el);
-      else forgetHidden();
       showPanel(!live);
       sync();
     };
@@ -650,25 +668,26 @@ immersive-panel.gml-live pre {
     hud = line1 = line2 = line3 = btnRaf = btnFold = btnPanel = null;
   }
 
-  function setHud(on) {
+  function setHud(on, persist = true) {
     CFG.hud = !!on;
     if (CFG.hud) buildHUD();
     else destroyHUD();
     syncObservers();
+    syncHudTimer();
+    if (!persist) return;
     /* 页面里点 × 也能让弹窗里的勾选跟着变：把真实值回写给 bridge */
     try { window.postMessage({ __gmlite_state: { hud: CFG.hud } }, '*'); } catch (e) {}
   }
 
 
   function sync() {
-    if (fontSel) {
-      const want = String(nearestFont(CFG.fontPx));
-      if (want !== fontSel.value) fontSel.value = want;
+    for (const {fontSel,btnFloat} of panels.values()) {
+      if (fontSel) fontSel.value = String(nearestFont(CFG.fontPx));
+      if (btnFloat) btnFloat.textContent = floatOn ? '⤢ 默认位置' : '⛶ 浮层';
     }
     if (btnRaf) btnRaf.textContent = CFG.rafFps ? ('限帧 ' + CFG.rafFps) : '限帧 关';
     if (btnFold) btnFold.textContent = CFG.fold ? '折叠 开' : '折叠 关';
     if (btnPanel) btnPanel.textContent = document.querySelector(PANEL_LIVE) ? '报告 显示' : '报告 隐藏';
-    if (btnFloat) btnFloat.textContent = floatOn ? '⤢ 默认位置' : '⛶ 浮层';
   }
 
   /* ============================================================
@@ -727,7 +746,7 @@ immersive-panel.gml-live pre {
    * 7. 轮次折叠 —— 默认关闭，关着就不装观察器
    * ============================================================ */
   const ROUND_SEL = 'in-place-response-shell.conversation-container, pending-request.conversation-container';
-  let foldMO = null, foldT = null;
+  let foldT = null;
 
   function applyFold() {
     if (!CFG.fold) return;
@@ -755,16 +774,166 @@ immersive-panel.gml-live pre {
   }
 
   function syncFold() {
-    if (CFG.fold && !foldMO) {
-      if (!document.body) { setTimeout(syncFold, 100); return; }
-      foldMO = new MutationObserver(() => scheduleFold(900));
-      foldMO.observe(document.body, { childList: true, subtree: true });
-      scheduleFold(200);
-    } else if (!CFG.fold && foldMO) {
-      foldMO.disconnect();
-      foldMO = null;
+    clearTimeout(foldT);
+    if (CFG.fold) scheduleFold(100);
+    else {
+      for (const el of document.querySelectorAll('.gml-folded')) el.classList.remove('gml-folded');
+      stat.folded = 0;
     }
   }
+
+  /* ============================================================
+   * 7.5 每轮对话时间戳与生成耗时（右下角徽标）
+   * ============================================================ */
+  const TIME_KEY = 'gml_times_v2';
+  const MESSAGE_SEL = '[data-message-id],[data-response-id],model-response[id]';
+  let activeReq = null, timingTick = null, historyTask = null;
+  const timeLabel = date => date.toTimeString().slice(0,8);
+
+  function loadTimes() {
+    try {
+      const data = JSON.parse(localStorage.getItem(TIME_KEY) || '[]');
+      return Array.isArray(data) ? data : [];
+    } catch { return []; }
+  }
+
+  function messageId(el) {
+    const node = el.matches(MESSAGE_SEL) ? el : el.querySelector(MESSAGE_SEL);
+    return node?.getAttribute('data-message-id') || node?.getAttribute('data-response-id') || node?.id;
+  }
+
+  function clearTimes() {
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith('gml_times_')) localStorage.removeItem(key);
+      }
+    } catch {}
+    for (const bar of document.querySelectorAll('[data-gml-time]')) bar.remove();
+  }
+
+  function responseHost(el) {
+    return el.querySelector('model-response, .model-response, .response-container') || el;
+  }
+
+  function stamp(host, rec, live = false) {
+    let bar = host.querySelector('.gml-time-bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'gml-time-bar';
+      bar.dataset.gmlTime = 'true';
+      host.appendChild(bar);
+    }
+    let badge = bar.firstElementChild;
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'gml-time-badge';
+      bar.append(badge);
+    }
+    badge.classList.toggle('gml-time-live', live);
+    badge.title = live ? '生成中…' : new Date(rec.start).toLocaleString();
+    const label = timeLabel(new Date(rec.start)) + ' · 耗时 ' + (rec.ms / 1000).toFixed(1) + 's' + (live ? '…' : '');
+    if (badge.textContent !== label) badge.textContent = label;
+  }
+
+  function restoreTimes() {
+    if (!CFG.timing || document.hidden) return;
+    const byId = new Map(loadTimes().filter(r => r?.id).map(r => [r.id,r]));
+    if (!byId.size) return;
+    for (const round of document.querySelectorAll('.conversation-container')) {
+      const host = responseHost(round);
+      const rec = byId.get(messageId(host) || messageId(round));
+      if (rec && !host.querySelector('.gml-time-bar')) stamp(host,rec);
+    }
+  }
+
+  function checkTiming() {
+    clearTimeout(timingTick);
+    if (!CFG.timing || document.hidden) return;
+    const pending = document.querySelector('pending-request');
+    if (!activeReq && pending) { startRequest(); clearTimeout(timingTick); }
+    if (!activeReq) return;
+    const req = activeReq;
+    const ms = performance.now() - req.tick;
+    const stop = !pending && document.querySelector(
+      'button[aria-label*="Stop generating" i],button[aria-label*="停止生成"],button[aria-label*="停止回答"],mat-icon[data-mat-icon-name="stop"]'
+    );
+    const generating = pending || (stop && stop.getClientRects().length);
+    if (generating) req.seen = true;
+    if (generating || (!req.seen && ms < 4000)) {
+      if (generating) {
+        const node = pending || latestRound();
+        if (node) stamp(responseHost(node),{start:req.start,ms},true);
+      }
+      timingTick = setTimeout(checkTiming,500);
+      return;
+    }
+    activeReq = null;
+    if (!req.seen) return;
+    const round = latestRound();
+    if (!round || (req.chat && req.chat !== chatId())) return;
+    const host = responseHost(round);
+    const id = messageId(host) || messageId(round);
+    const rec = {id, start:req.start, ms:Math.round(ms)};
+    stamp(host,rec);
+    if (id) {
+      try {
+        const list = loadTimes().filter(item => item?.id && item.id !== id);
+        localStorage.setItem(TIME_KEY, JSON.stringify([...list.slice(-99),rec]));
+      } catch {}
+    }
+  }
+
+  function chatId() { return location.pathname.match(/\/app\/([\w-]+)/)?.[1]; }
+  function latestRound() {
+    const rounds = document.getElementsByClassName('conversation-container');
+    return rounds[rounds.length - 1];
+  }
+  function startRequest() {
+    if (!CFG.timing || activeReq) return;
+    activeReq = {tick:performance.now(),start:Date.now(),chat:chatId(),seen:false};
+    if (!document.hidden) timingTick = setTimeout(checkTiming,100);
+  }
+  function syncTiming() {
+    document.documentElement?.classList.toggle('gml-no-timing',!CFG.timing);
+    clearTimeout(timingTick);
+    if (!CFG.timing) { activeReq = null; return; }
+    restoreTimes();
+    checkTiming();
+  }
+  window.addEventListener('keydown', ev => {
+    if (ev.key !== 'Enter' || ev.isComposing || ev.shiftKey || ev.ctrlKey || ev.altKey) return;
+    if (document.activeElement?.matches('textarea,[contenteditable=true]')) startRequest();
+  },true);
+  window.addEventListener('click',ev => {
+    if (ev.target.closest?.('button.send-button,button[aria-label*="send" i],button[aria-label*="发送"]')) startRequest();
+  },true);
+
+  // 页面只负责发现新增面板和对话。正文追加、计时徽标更新不会触发全局重扫。
+  const DISCOVER = PANEL_SEL + ', pending-request, .conversation-container, model-response';
+  function discover(el) {
+    if (el.matches(PANEL_SEL)) trackPanel(el);
+    else {
+      if (el.matches('pending-request')) {
+        startRequest();
+        if (activeReq) activeReq.seen = true;
+      }
+      if (CFG.fold) scheduleFold(300);
+      if (CFG.timing && !historyTask) {
+        historyTask = setTimeout(() => {historyTask = null; restoreTimes();},150);
+      }
+    }
+  }
+  const pageObserver = new MutationObserver(records => {
+    if (panels.size && records.some(r => r.removedNodes.length)) releasePanels();
+    for (const r of records) {
+      if (!r.addedNodes.length || r.target.closest?.(PANEL_SEL + ',.gml-time-bar,[data-gml-waiting],model-response')) continue;
+      for (const el of r.addedNodes) {
+        if (el.nodeType !== 1 || !el.isConnected) continue;
+        if (el.matches(DISCOVER)) discover(el);
+        if (el.childElementCount && !el.matches(PANEL_SEL)) el.querySelectorAll(DISCOVER).forEach(discover);
+      }
+    }
+  });
 
   /* ============================================================
    * 8. 观察器：只在 HUD 打开时才装
@@ -796,8 +965,12 @@ immersive-panel.gml-live pre {
   /* ============================================================
    * 9. 每秒采样 —— 只有 HUD 打开才跑
    * ============================================================ */
-  setInterval(() => {
-    if (!toolbar) { try { ensureToolbar(); } catch (e) {} }
+  let hudTimer;
+  function syncHudTimer() {
+    clearInterval(hudTimer);
+    if (CFG.hud && !document.hidden) hudTimer = setInterval(sampleHud,1000);
+  }
+  function sampleHud() {
     if (!CFG.hud || !hud) return;
 
     let reflow = -1;
@@ -816,34 +989,40 @@ immersive-panel.gml-live pre {
       line3.textContent = 'JS堆 ' + (performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : '?') + 'MB';
     }
     stat.rawFrames = 0; stat.callbacks = 0; stat.costMs = 0;
-  }, 1000);
+  }
 
   /* ============================================================
    * 10. 外部配置 / 命令（来自扩展弹窗，经 bridge.js 转发）
    * ============================================================ */
   function applyCfg(c) {
     if (!c || typeof c !== 'object') return;
-    if ('hud' in c) setHud(!!c.hud);
-    if ('float' in c) { setFloat(!!c.float); sync(); }
-    if ('fold' in c) { CFG.fold = !!c.fold; syncFold(); sync(); }
-    if ('rafFps' in c) { CFG.rafFps = c.rafFps | 0; syncRaf(); sync(); }
-    if ('keep' in c) CFG.keep = c.keep | 0;
-    if ('fontPx' in c) { CFG.fontPx = c.fontPx || 14; applyFont(); }
+    if (typeof c.hud === 'boolean' && CFG.hud !== c.hud) setHud(c.hud,false);
+    if (typeof c.float === 'boolean' && floatOn !== c.float) setFloat(c.float);
+    if (typeof c.fold === 'boolean' && CFG.fold !== c.fold) { CFG.fold = c.fold; syncFold(); }
+    if (typeof c.timing === 'boolean' && CFG.timing !== c.timing) { CFG.timing = c.timing; syncTiming(); }
+    if (FONT_STEPS.includes(c.fontPx)) { CFG.fontPx = c.fontPx; applyFont(); }
+    sync();
   }
+
+  window.addEventListener('message', ev => {
+    if (ev.source !== window || ev.origin !== location.origin) return;
+    const d = ev.data;
+    if (d?.__gmlite_cfg) applyCfg(d.__gmlite_cfg);
+    if (d?.__gmlite_cmd === 'show') showPanel(true);
+    if (d?.__gmlite_cmd === 'hide') showPanel(false);
+    if (d?.__gmlite_cmd === 'clearTimes') clearTimes();
+  });
 
   /* ============================================================
    * 11. Console 接口
    * ============================================================ */
   window.__gmlite = {
-    panel: (on) => {
-      if (on) forgetHidden();
-      else for (const el of document.querySelectorAll(PANEL_SEL)) rememberHidden(el);
-      showPanel(!!on); sync();
-    },
+    panel: on => showPanel(!!on),
     float: (on) => { setFloat(!!on); sync(); return floatOn; },
     hud: (on) => { setHud(!!on); return CFG.hud; },
     fps: (n) => { CFG.rafFps = n | 0; syncRaf(); sync(); },
     fold: (on, keep) => { CFG.fold = !!on; if (keep != null) CFG.keep = keep | 0; syncFold(); sync(); },
+    timing: (on) => { CFG.timing = !!on; syncTiming(); return CFG.timing; },
     cfg: () => Object.assign({}, CFG),
     stats: () => Object.assign({}, stat),
     reflow: () => { const t = performance.now(); void document.body.offsetHeight; return performance.now() - t; },
@@ -852,12 +1031,20 @@ immersive-panel.gml-live pre {
   /* ============================================================
    * 12. 启动
    * ============================================================ */
-  (function boot() {
-    const go = () => { try { ensureToolbar(); } catch (e) {} };
-    if (document.body) { go(); return; }
-    /* document_start 时还没有 body：等 DOMContentLoaded，不再 60ms 轮询 */
-    document.addEventListener('DOMContentLoaded', go, { once: true });
-  })();
+  function boot() {
+    applyFont();
+    document.querySelectorAll(PANEL_SEL).forEach(trackPanel);
+    pageObserver.observe(document.documentElement, {subtree:true, childList:true});
+    if (CFG.hud) buildHUD();
+    syncTiming();
+    syncFold();
+  }
+  if (document.body) boot();
+  else document.addEventListener('DOMContentLoaded',boot,{once:true});
+  document.addEventListener('visibilitychange', () => {
+    syncHudTimer();
+    syncTiming();
+  });
 
   try { window.postMessage({ __gmlite_want_cfg: true }, '*'); } catch (e) {}
 })();

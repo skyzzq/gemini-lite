@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Gemini Lite",
-  "version": "1.4.0",
-  "description": "针对 Gemini 长报告（Deep Research 面板）的定点优化：延迟进布局树 + 正文 content-visibility + 浮层/默认位置切换 + 五档字号 + 本地导出 Markdown/Word/HTML。",
+  "version": "1.6.0",
+  "description": "针对 Gemini 网页版的体验优化：每轮对话时间戳与生成耗时 + 报告自适应加载 + 正文分块渲染 + 浮层/默认位置切换 + 五档字号 + 分批本地导出。",
   "minimum_chrome_version": "111",
   "permissions": [
     "storage"

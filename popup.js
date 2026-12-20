@@ -1,10 +1,10 @@
-/* Gemini Lite — 设置弹窗：只写 chrome.storage，页面侧由 bridge.js 推送 */
+/* Gemini Lite — 设置弹窗：配置写入 storage，临时命令只发给当前标签页 */
 'use strict';
 
-const DEFAULTS = { hud: false, float: false, fold: false, rafFps: 0, fontPx: 14, fontV: 2 };
+const DEFAULTS = { hud: false, float: false, fold: false, timing: true, rafFps: 0, fontPx: 14, fontV: 2 };
 
 const $ = (id) => document.getElementById(id);
-const boxes = { hud: $('hud'), float: $('float'), fold: $('fold') };
+const boxes = { hud: $('hud'), float: $('float'), fold: $('fold'), timing: $('timing') };
 const fontSel = $('font');
 
 let cfg = { ...DEFAULTS };
@@ -42,10 +42,18 @@ for (const [key, el] of Object.entries(boxes)) {
   });
 }
 
-function cmd(name) {
-  if (typeof chrome === 'undefined' || !chrome.storage) return;
-  chrome.storage.local.set({ cmd: { name, at: Date.now() } });
+async function cmd(name) {
+  const status = $('status');
+  try {
+    const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+    await chrome.tabs.sendMessage(tab.id, {__gmlite_cmd: name});
+    status.textContent = name === 'clearTimes' ? '已请求清除当前站点的计时记录' : '已发送到当前标签页';
+  } catch {
+    status.textContent = '请切到 Gemini 标签页，更新扩展后请先刷新页面。';
+  }
 }
+
+$('clearTimes').addEventListener('click', () => cmd('clearTimes'));
 
 fontSel.addEventListener('change', () => {
   cfg.fontPx = Number(fontSel.value) || 14;
